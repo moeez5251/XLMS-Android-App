@@ -1,13 +1,13 @@
-const { poolPromise } = require('../models/db');
+const { ensureConnected } = require('../models/db');
+const { Borrower, User, Book, Reserved, getNextSequence } = require('../models/schemas');
 const bcrypt = require("bcrypt");
 const { v4: uuidv4 } = require('uuid');
 const { sendEmail } = require('./mailer');
 const { generatetoken } = require('./tokengenerator')
 exports.getalllenders = async (req, res) => {
     try {
-        const pool = await poolPromise;
-        const result = await pool.request().query('SELECT * FROM borrower');
-        const lenders = result.recordset;
+        await ensureConnected();
+        const lenders = await Borrower.find({}, { _id: 0 }).lean();
         res.status(200).json(lenders);
 
     } catch (error) {
@@ -21,25 +21,24 @@ exports.getlenderbyid = async (req, res) => {
         if (!ID) {
             return res.status(400).json({ message: 'All fields are required' });
         }
-        const pool = await poolPromise;
-        const result = await pool
-            .request()
-            .input('ID', ID)
-            .query('SELECT * FROM borrower WHERE Borrower_ID = @ID');
-        const lender = result.recordset[0];
+        await ensureConnected();
+        const lender = await Borrower.findOne(
+            { Borrower_ID: isNaN(ID) ? ID : Number(ID) },
+            { _id: 0 }
+        ).lean();
         if (!lender) {
             return res.status(404).json({ message: 'Lender not found' });
         }
-        const userid = await result.recordset[0].user_id
+        const userid = lender.user_id;
 
-        const useremail = await pool
-            .request()
-            .input('ID', userid)
-            .query('SELECT Email FROM users WHERE User_id = @ID');
-        if (useremail.recordset.length <= 0) {
+        const useremail = await User.findOne(
+            { User_id: userid },
+            { Email: 1, _id: 0 }
+        ).lean();
+        if (!useremail) {
             return res.status(404).json({ message: 'User was Deleted' });
         }
-        lender.Email = useremail.recordset[0].Email;
+        lender.Email = useremail.Email;
         res.status(200).json(lender);
     } catch (error) {
         console.error('Error fetching lender by ID:', error);
@@ -52,96 +51,90 @@ exports.addbook = async (req, res) => {
         const data = req.body
         let existinguser = false
         let totalaccountcost = 0
-        const pool = await poolPromise;
+        await ensureConnected();
 
-        const existingUserResult = await pool.request()
-            .input('email', data.Email)
-            .query('SELECT COUNT(*) AS count FROM users WHERE email = @email');
-        if (existingUserResult.recordset[0].count > 0) {
+        const existingUserCount = await User.countDocuments({ Email: data.Email });
+        if (existingUserCount > 0) {
             existinguser = true
         }
         let userId = `${data.Lendername[0].toUpperCase()}${uuidv4().replace(/-/g, "").slice(0, 8)}`;
         const password = uuidv4().replace(/-/g, "").slice(0, 8) + uuidv4().replace(/-/g, "").slice(0, 8);
         const hashedPassword = await bcrypt.hash(password, 10);
-        const p = await pool.request()
-            .input('Book_Title', data.BookTitle)
-            .input('Author', data.Author)
-            .input('Category', data.Category)
-            .query("select Price,Book_ID,Available from books where Book_Title=@Book_Title and Author=@Author and Category=@Category")
-        const Price = p.recordset[0].Price
-        const BookID = p.recordset[0].Book_ID
-        const Copies = p.recordset[0].Available
-        if (Copies < data.CopiesLent) {
+        const bookDoc = await Book.findOne(
+            {
+                Book_Title: data.BookTitle,
+                Author: data.Author,
+                Category: data.Category
+            },
+            { Price: 1, Book_ID: 1, Available: 1, _id: 0 }
+        ).lean();
+        if (!bookDoc) {
+            return res.status(404).json({ error: 'Book not found' });
+        }
+        const Price = bookDoc.Price
+        const BookID = bookDoc.Book_ID
+        const Copies = bookDoc.Available
+        if (Number(Copies) < Number(data.CopiesLent)) {
             return res.status(400).json({ error: 'Not enough copies available' });
         }
         else {
-            await pool
-                .request()
-                .input('Book_ID', BookID)
-                .input('Available', (Number(Copies) - Number(data.CopiesLent)).toString())
-                .query(` UPDATE books 
-                SET 
-                Available = @Available,
-                Status = CASE 
-                            WHEN @Available = 0 THEN 'Out of stock' 
-                            ELSE 'Available' 
-                        END
-                OUTPUT INSERTED.Available, INSERTED.Status
-                WHERE Book_ID = @Book_ID`)
+            const newAvailable = Number(Copies) - Number(data.CopiesLent);
+            await Book.updateOne(
+                { Book_ID: BookID },
+                {
+                    $set: {
+                        Available: newAvailable,
+                        Status: newAvailable === 0 ? 'Out of stock' : 'Available'
+                    }
+                }
+            );
         }
         if (!existinguser) {
-            await pool
-                .request()
-                .input('User_id', userId)
-                .input('User_Name', data.Lendername)
-                .input('Email', data.Email)
-                .input('Role', data.Role)
-                .input('Membership_Type', 'English')
-                .input('Password', hashedPassword)
-                .input('Cost', Price * data.CopiesLent)
-                .input('Status', 'Active')
-                .query(`
-                INSERT INTO users (User_id, User_Name, Email, Role, Membership_Type, Password, Cost, Status)
-                OUTPUT INSERTED.User_id
-                VALUES (@User_id, @User_Name, @Email, @Role, @Membership_Type, @Password, @Cost, @Status);
-            `);
+            await User.create({
+                User_id: userId,
+                User_Name: data.Lendername,
+                Email: data.Email,
+                Role: data.Role,
+                Membership_Type: 'English',
+                Password: hashedPassword,
+                Cost: Number(Price) * Number(data.CopiesLent),
+                Status: 'Active'
+            });
             totalaccountcost = Price * data.CopiesLent
         }
         else {
-            const id = await pool
-                .request()
-                .input('email', data.Email)
-                .query('Select User_id,Cost,Status from users where email=@email')
-            userId = id.recordset[0].User_id
-            if (id.recordset[0].Status.trim() === 'Deactivated') {
+            const existing = await User.findOne(
+                { Email: data.Email },
+                { User_id: 1, Cost: 1, Status: 1, _id: 0 }
+            ).lean();
+            userId = existing.User_id
+            if (existing.Status.trim() === 'Deactivated') {
                 return res.status(400).json({ error: 'Unable to lend. This account is deactivated' });
             }
-            const updatecost = await pool
-                .request()
-                .input('User_id', userId)
-                .input('Cost', (Number(id.recordset[0].Cost) + Number(Price) * data.CopiesLent).toString())
-                .query(`  UPDATE users 
-                SET Cost = @Cost 
-                OUTPUT INSERTED.Cost
-                WHERE User_id = @User_id`)
-            totalaccountcost = updatecost.recordset[0].Cost
+            const newCost = Number(existing.Cost) + Number(Price) * Number(data.CopiesLent);
+            await User.updateOne(
+                { User_id: userId },
+                { $set: { Cost: newCost } }
+            );
+            totalaccountcost = newCost
 
         }
-        const insert = await pool
-            .request()
-            .input('user_id', userId)
-            .input('Name', data.Lendername)
-            .input('PhoneNumber', data.PhoneNumber)
-            .input('BookTitle', data.BookTitle)
-            .input('Author', data.Author)
-            .input('Category', data.Category)
-            .input('IssuedDate', data.IssuedDate)
-            .input('DueDate', data.DueDate)
-            .input('CopiesLent', data.CopiesLent)
-            .input('FinePerDay', data.Fine)
-            .input('Price', Price)
-            .input('BookID', BookID)
-            .query(`INSERT INTO borrower (user_id, Name, BookTitle, Author, Category, IssuedDate, DueDate, CopiesLent, FinePerDay, Price, Book_ID,Status) VALUES (@user_id, @Name, @BookTitle, @Author, @Category, @IssuedDate, @DueDate, @CopiesLent, @FinePerDay, @Price, @BookID,'not returned')`);
+        const borrowerId = await getNextSequence('Borrower_ID');
+        await Borrower.create({
+            Borrower_ID: borrowerId,
+            user_id: userId,
+            Name: data.Lendername,
+            BookTitle: data.BookTitle,
+            Author: data.Author,
+            Category: data.Category,
+            IssuedDate: data.IssuedDate,
+            DueDate: data.DueDate,
+            CopiesLent: Number(data.CopiesLent),
+            FinePerDay: Number(data.Fine),
+            Price: Number(Price),
+            Book_ID: BookID,
+            Status: 'not returned'
+        });
         let link = ""
         if (!existinguser) {
             link = await generatetoken(userId)
@@ -315,12 +308,13 @@ exports.getlendings = async (req, res) => {
             return res.status(401).json({ error: 'User ID is required' });
         }
 
-        const pool = await poolPromise;
-        const result = await pool.request()
-            .input('user_id', userId)
-            .query('SELECT Borrower_ID, user_id, Name, BookTitle, Category, Author, IssuedDate, DueDate, CopiesLent, FinePerDay, Price, Book_ID, Status FROM borrower WHERE user_id = @user_id');
+        await ensureConnected();
+        const lendings = await Borrower.find(
+            { user_id: userId },
+            { _id: 0 }
+        ).lean();
 
-        res.json(result.recordset);
+        res.json(lendings);
     } catch (err) {
         console.error('Error fetching lendings:', err);
         res.status(500).json({ error: 'Internal Server Error' });
@@ -338,133 +332,107 @@ exports.returnbook = async (req, res) => {
             return res.status(400).json({ error: 'All fields are required' });
         }
 
-        const pool = await poolPromise;
+        await ensureConnected();
 
-        // Update borrower status to 'Returned'
-        const borrowerResult = await pool.request()
-            .input('user_id', userId)
-            .input('book_id', book_id)
-            .input('borrower_id', borrower_id)
-            .query("UPDATE borrower SET Status = 'Returned' OUTPUT INSERTED.CopiesLent WHERE user_id = @user_id AND Book_ID = @book_id AND Borrower_ID = @borrower_id");
+        const borrowerQuery = {
+            user_id: userId,
+            Book_ID: book_id,
+            Borrower_ID: isNaN(borrower_id) ? borrower_id : Number(borrower_id)
+        };
+        const borrowerRecord = await Borrower.findOneAndUpdate(
+            borrowerQuery,
+            { $set: { Status: 'Returned' } },
+            { new: true }
+        ).lean();
 
-        if (borrowerResult.recordset.length === 0) {
+        if (!borrowerRecord) {
             return res.status(404).json({ error: 'Borrower record not found' });
         }
 
-        const copiesLent = borrowerResult.recordset[0].CopiesLent;
+        const copiesLent = borrowerRecord.CopiesLent;
 
-        // Get user cost
-        const userResult = await pool.request()
-            .input('user_id', userId)
-            .query('SELECT Cost FROM users WHERE User_id = @user_id');
+        const userDoc = await User.findOne(
+            { User_id: userId },
+            { Cost: 1, _id: 0 }
+        ).lean();
 
-        if (userResult.recordset.length === 0) {
+        if (!userDoc) {
             return res.status(404).json({ error: 'User not found' });
         }
 
-        const userCost = userResult.recordset[0].Cost;
+        const userCost = userDoc.Cost;
 
-        // Get book details
-        const bookDetailsResult = await pool.request()
-            .input('borrower_id', borrower_id)
-            .query('SELECT IssuedDate, DueDate, Price, CopiesLent FROM borrower WHERE Borrower_ID = @borrower_id');
-
-        if (bookDetailsResult.recordset.length === 0) {
-            return res.status(404).json({ error: 'Book details not found' });
-        }
-
-        const bookDetails = bookDetailsResult.recordset[0];
-        const issued = new Date(bookDetails.IssuedDate);
-        const due = new Date(bookDetails.DueDate);
+        const issued = new Date(borrowerRecord.IssuedDate);
+        const due = new Date(borrowerRecord.DueDate);
         const days = Math.floor((due - issued) / (1000 * 60 * 60 * 24));
 
-        // Update user cost
-        const newCost = parseInt(userCost) - (parseInt(bookDetails.CopiesLent) * parseInt(bookDetails.Price) * days);
-        await pool.request()
-            .input('user_id', userId)
-            .input('cost', newCost)
-            .query('UPDATE users SET Cost = @cost WHERE User_id = @user_id');
+        const newCost = parseInt(userCost) - (parseInt(borrowerRecord.CopiesLent) * parseInt(borrowerRecord.Price) * days);
+        await User.updateOne(
+            { User_id: userId },
+            { $set: { Cost: newCost } }
+        );
 
-        // Check if there are reservations
-        const reservationResult = await pool.request()
-            .input('book_id', book_id)
-            .query("SELECT TOP 1 * FROM reserved WHERE Book_ID = @book_id ORDER BY Reservation_ID ASC");
+        const reservation = await Reserved.findOne({ Book_ID: book_id })
+            .sort({ Reservation_ID: 1 })
+            .lean();
 
-        if (reservationResult.recordset.length === 0) {
-            // No reservations, update book availability
-            const bookAvailResult = await pool.request()
-                .input('book_id', book_id)
-                .query('SELECT Available FROM books WHERE Book_ID = @book_id');
+        if (!reservation) {
+            const bookAvail = await Book.findOne(
+                { Book_ID: book_id },
+                { Available: 1, Book_Title: 1, _id: 0 }
+            ).lean();
 
-            if (bookAvailResult.recordset.length > 0) {
-                const currentAvailable = bookAvailResult.recordset[0].Available;
-                const newAvailable = parseInt(currentAvailable) + parseInt(copiesLent);
+            if (bookAvail) {
+                const newAvailable = parseInt(bookAvail.Available) + parseInt(copiesLent);
 
-                await pool.request()
-                    .input('book_id', book_id)
-                    .input('available', newAvailable)
-                    .input('status', 'Available')
-                    .query("UPDATE books SET Status = @status, Available = @available WHERE Book_ID = @book_id");
+                await Book.updateOne(
+                    { Book_ID: book_id },
+                    { $set: { Status: 'Available', Available: newAvailable } }
+                );
 
-                // Get book title for notification
-                const bookTitleResult = await pool.request()
-                    .input('book_id', book_id)
-                    .query('SELECT Book_Title FROM books WHERE Book_ID = @book_id');
-
-                if (bookTitleResult.recordset.length > 0) {
-                    const bookTitle = bookTitleResult.recordset[0].Book_Title;
-                    const returnDate = new Date().toLocaleDateString('en-PK');
-                    await addNotificationHelper(userId, `Book ${bookTitle} returned on ${returnDate}`);
-                }
+                const returnDate = new Date().toLocaleDateString('en-PK');
+                await addNotificationHelper(userId, `Book ${bookAvail.Book_Title} returned on ${returnDate}`);
             }
         } else {
-            // Reservation exists - issue to reserved user
-            const reservation = reservationResult.recordset[0];
             const reservedUserId = reservation.User_ID;
-            // Get book details for reserved user
-            const bookInfoResult = await pool.request()
-                .input('book_id', book_id)
-                .query('SELECT Book_Title, Category, Author, Price,Available FROM books WHERE Book_ID = @book_id');
+            const bookInfo = await Book.findOne(
+                { Book_ID: book_id },
+                { Book_Title: 1, Category: 1, Author: 1, Price: 1, Available: 1, _id: 0 }
+            ).lean();
 
-            if (bookInfoResult.recordset.length > 0) {
-                const bookInfo = bookInfoResult.recordset[0];
+            if (bookInfo) {
+                const reservedUser = await User.findOne(
+                    { User_id: reservedUserId },
+                    { User_Name: 1, _id: 0 }
+                ).lean();
 
-                // Get reserved user name
-                const reservedUserResult = await pool.request()
-                    .input('user_id', reservedUserId)
-                    .query('SELECT User_Name FROM users WHERE User_id = @user_id');
-
-                if (reservedUserResult.recordset.length > 0) {
-                    const reservedUserName = reservedUserResult.recordset[0].User_Name;
-
-                    // Insert new borrower record for reserved user
+                if (reservedUser) {
+                    const reservedUserName = reservedUser.User_Name;
                     const today = new Date();
                     const dueDate = new Date(today.getTime() + 2 * 24 * 60 * 60 * 1000);
-                    
-                    await pool.request()
-                        .input('book_id', book_id)
-                        .input('user_id', reservedUserId)
-                        .input('name', reservedUserName)
-                        .input('booktitle', bookInfo.Book_Title)
-                        .input('author', bookInfo.Author)
-                        .input('issueddate', today.toISOString().split('T')[0])
-                        .input('duedate', dueDate.toISOString().split('T')[0])
-                        .input('copieslent', 1)
-                        .input('fineperday', 100)
-                        .input('price', bookInfo.Price)
-                        .input('category', bookInfo.Category)
-                        .query(`INSERT INTO borrower (Book_ID, user_id, Name, BookTitle, Author, IssuedDate, DueDate, CopiesLent, FinePerDay, Price, Category)
-                                VALUES (@book_id, @user_id, @name, @booktitle, @author, @issueddate, @duedate, @copieslent, @fineperday, @price, @category)`);
+                    const newBorrowerId = await getNextSequence('Borrower_ID');
 
-                    // Delete reservation
-                    await pool.request()
-                        .input('reservation_id', reservation.Reservation_ID)
-                        .query('DELETE FROM reserved WHERE Reservation_ID = @reservation_id');
-                    await pool.request()
-                        .input('book_id', book_id)
-                        .input('available', bookInfo.Available + copiesLent - 1)
-                        .input('status', 'Available')
-                        .query("UPDATE books SET Status = @status, Available = @available WHERE Book_ID = @book_id");
+                    await Borrower.create({
+                        Borrower_ID: newBorrowerId,
+                        Book_ID: book_id,
+                        user_id: reservedUserId,
+                        Name: reservedUserName,
+                        BookTitle: bookInfo.Book_Title,
+                        Author: bookInfo.Author,
+                        IssuedDate: today.toISOString().split('T')[0],
+                        DueDate: dueDate.toISOString().split('T')[0],
+                        CopiesLent: 1,
+                        FinePerDay: 100,
+                        Price: Number(bookInfo.Price),
+                        Category: bookInfo.Category,
+                        Status: 'not returned'
+                    });
+
+                    await Reserved.deleteOne({ Reservation_ID: reservation.Reservation_ID });
+                    await Book.updateOne(
+                        { Book_ID: book_id },
+                        { $set: { Status: 'Available', Available: Number(bookInfo.Available) + Number(copiesLent) - 1 } }
+                    );
                     await addNotificationHelper(reservedUserId, `Your reserved book ${bookInfo.Book_Title} is now issued to you.`);
                 }
             }

@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/Java-ED8B00?style=for-the-badge&logo=openjdk&logoColor=FFFFFF" />
     <img src="https://img.shields.io/badge/Node.js-339933?style=for-the-badge&logo=node.js&logoColor=FFFFFF" />
     <img src="https://img.shields.io/badge/Express.js-000000?style=for-the-badge&logo=express&logoColor=FFFFFF" />
-    <img src="https://img.shields.io/badge/MS_SQL_Server-CC2927?style=for-the-badge&logo=microsoftsqlserver&logoColor=FFFFFF" />
+    <img src="https://img.shields.io/badge/MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=FFFFFF" />
   </p>
 </div>
 
@@ -25,7 +25,7 @@
 
 It combines:
 
-- ⚙️ A **Node.js + Express** backend with Microsoft SQL Server
+- ⚙️ A **Node.js + Express** backend with MongoDB & Mongoose
 - 📱 A **native Android application** using modern AndroidX libraries
 - 🔐 Secure authentication, notifications, and automation workflows
 
@@ -52,7 +52,7 @@ XLMS helps streamline library operations with:
 - 🔄 **Lending Lifecycle**: Automated copy inventory decrementing/incrementing and FIFO reservation queues.
 - 📶 **Offline Resilience**: Instant redirection to a network recovery screen on connection timeout/errors.
 - 🎨 **Rich Aesthetics**: Programmatically drawn bar charts, native availability pie charts, and skeleton loading shimmers.
-- 📊 **Modular MVC Design**: Clean, structured backend controllers with Microsoft SQL Server integration.
+- 📊 **Modular MVC Design**: Clean, structured backend controllers with MongoDB & Mongoose integration.
 
 ---
 
@@ -105,9 +105,9 @@ If a network error or connection timeout throws an `IOException` during a reques
 
 | Tech | Details |
 |------|--------|
-| ![Backend](https://img.shields.io/badge/Backend-339933?style=for-the-badge&logo=node.js&logoColor=FFFFFF) | Node.js • Express.js • mssql • JWT • Bcrypt • Gmail API |
+| ![Backend](https://img.shields.io/badge/Backend-339933?style=for-the-badge&logo=node.js&logoColor=FFFFFF) | Node.js • Express.js • Mongoose • JWT • Bcrypt • Gmail API |
 | ![Android](https://img.shields.io/badge/Android-3DDC84?style=for-the-badge&logo=android&logoColor=000000) | Android Studio • AndroidX • Retrofit • OkHttp • Gson • Shimmer |
-| ![Database](https://img.shields.io/badge/Database-CC2927?style=for-the-badge&logo=microsoftsqlserver&logoColor=FFFFFF) | Microsoft SQL Server (Hosted on Somee.com) |
+| ![Database](https://img.shields.io/badge/Database-47A248?style=for-the-badge&logo=mongodb&logoColor=FFFFFF) | MongoDB (MongoDB Atlas) |
 | ![CI/CD](https://img.shields.io/badge/CI%2FCD-2088FF?style=for-the-badge&logo=githubactions&logoColor=FFFFFF) | GitHub Actions (`android_release.yml`) |
 
 ---
@@ -119,7 +119,7 @@ XLMS/
 ├── BackEnd/                    # Node.js REST API
 │   ├── controller/             # Business logic (auth, books, users, lenders, mail, etc.)
 │   ├── middleware/             # JWT auth + auto-refresh middleware (app.js)
-│   ├── models/                 # SQL Server connection pool (db.js)
+│   ├── models/                 # MongoDB connection & Mongoose schemas (db.js, schemas.js)
 │   ├── routes/                 # Express route definitions
 │   └── server.js               # Entry point, CORS, route mounts
 ├── FrontEnd/                   # Android application (Java)
@@ -162,7 +162,7 @@ XLMS/
 - Node.js 18+
 - npm
 - Android Studio
-- Microsoft SQL Server
+- MongoDB (MongoDB Atlas or local MongoDB instance)
 - Gmail API credentials (optional)
 
 ---
@@ -177,10 +177,8 @@ npm install
 Create `.env` file:
 
 ```env
-user=YOUR_DB_USER
-DB_PASS=YOUR_DB_PASSWORD
-server=YOUR_DB_SERVER
-database=YOUR_DB_NAME
+MONGO_URI=your_mongodb_connection_string
+MONGO_DB=XLMS
 URL=http://localhost:3000
 JWT=your_jwt_secret
 GOOGLE_CLIENT_ID=your_google_client_id

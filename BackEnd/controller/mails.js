@@ -1,10 +1,10 @@
-const { poolPromise } = require('../models/db');
-const bycrypt = require('bcrypt');
+const { ensureConnected } = require('../models/db');
+const { Otp } = require('../models/schemas');
 const { sendEmail } = require('./mailer');
 exports.OTP = async (req, res) => {
     const { Name, Email } = req.body;
     try {
-        const pool = await poolPromise;
+        await ensureConnected();
         const OTP = Math.floor(100000 + Math.random() * 900000).toString();
         const EmailTemplate =
             `<!DOCTYPE html>
@@ -163,16 +163,14 @@ exports.OTP = async (req, res) => {
         © 2025 XLMS. All rights reserved.`;
 
         const subject = 'XLMS Password Reset OTP';
-        const request = await pool
-            .request()
-            .input('Email', Email)
-            .input('OTP', OTP)
-            .query('INSERT INTO OTPS (Email, OTPCode) VALUES (@Email, @OTP)');
+        await Otp.create({ Email, OTPCode: OTP });
         await sendEmail(Email, subject, text, EmailTemplate);
         setTimeout(async () => {
-            await pool.request()
-                .input('Email', Email)
-                .query('DELETE FROM OTPS WHERE Email = @Email');
+            try {
+                await Otp.deleteMany({ Email });
+            } catch (e) {
+                console.error('Error deleting expired OTP:', e);
+            }
         }, 180000);
         res.status(200).json({ message: 'OTP sent successfully' });
     }
@@ -183,7 +181,7 @@ exports.OTP = async (req, res) => {
 exports.resendotp = async (req, res) => {
     const { Name, Email } = req.body;
     try {
-        const pool = await poolPromise;
+        await ensureConnected();
         const OTP = Math.floor(100000 + Math.random() * 900000).toString();
         const EmailTemplate =
             `<!DOCTYPE html>
@@ -342,19 +340,15 @@ exports.resendotp = async (req, res) => {
         © 2025 XLMS. All rights reserved.`;
 
         const subject = 'XLMS Password Reset OTP';
-        await pool.request()
-            .input('Email', Email)
-            .query('DELETE FROM OTPS WHERE Email = @Email');
-        const request = await pool
-            .request()
-            .input('Email', Email)
-            .input('OTP', OTP)
-            .query('INSERT INTO OTPS (Email, OTPCode) VALUES (@Email, @OTP)');
+        await Otp.deleteMany({ Email });
+        await Otp.create({ Email, OTPCode: OTP });
         await sendEmail(Email, subject, text, EmailTemplate);
         setTimeout(async () => {
-            await pool.request()
-                .input('Email', Email)
-                .query('DELETE FROM OTPS WHERE Email = @Email');
+            try {
+                await Otp.deleteMany({ Email });
+            } catch (e) {
+                console.error('Error deleting expired OTP:', e);
+            }
         }, 180000);
         res.status(200).json({ message: 'OTP sent successfully' });
     }
@@ -365,16 +359,10 @@ exports.resendotp = async (req, res) => {
 exports.verifyotp = async (req, res) => {
     const { Email, OTP } = req.body;
     try {
-        const pool = await poolPromise;
-        const request = await pool
-            .request()
-            .input('Email', Email)
-            .input('OTP', OTP)
-            .query('SELECT * FROM OTPS WHERE Email = @Email AND OTPCode = @OTP');
-        if (request.recordset.length > 0) {
-            await pool.request()
-                .input('Email', Email)
-                .query('DELETE FROM OTPS WHERE Email = @Email');
+        await ensureConnected();
+        const found = await Otp.findOne({ Email, OTPCode: OTP }).lean();
+        if (found) {
+            await Otp.deleteMany({ Email });
             return res.status(200).json({ message: 'OTP verified successfully' });
         } else {
             return res.status(400).json({ error: 'Invalid OTP' });

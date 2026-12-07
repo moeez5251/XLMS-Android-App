@@ -1,4 +1,5 @@
-const { poolPromise } = require('../models/db');
+const { ensureConnected } = require('../models/db');
+const { Reserved, Book, User, getNextSequence } = require('../models/schemas');
 const { sendEmail } = require('./mailer');
 const { addNotificationHelper } = require('./notificationscontroller');
 
@@ -12,32 +13,32 @@ exports.reservebook = async (req, res) => {
             return res.status(400).json({ error: 'Book ID is required' });
         }
 
-        const pool = await poolPromise;
+        await ensureConnected();
 
-        // Insert reservation
-        await pool.request()
-            .input('user_id', userId)
-            .input('book_id', book_id)
-            .input('reserved_date', reservation_date || new Date().toISOString().split('T')[0])
-            .query('INSERT INTO reserved (User_ID, Book_ID, Reserved_Date) VALUES (@user_id, @book_id, @reserved_date)');
+        const reservationId = await getNextSequence('Reservation_ID');
+        await Reserved.create({
+            Reservation_ID: reservationId,
+            User_ID: userId,
+            Book_ID: book_id,
+            Reserved_Date: reservation_date || new Date().toISOString().split('T')[0]
+        });
 
-        // Update book status to Reserved
-        await pool.request()
-            .input('book_id', book_id)
-            .query("UPDATE books SET Status = 'Reserved' WHERE Book_ID = @book_id");
+        await Book.updateOne(
+            { Book_ID: book_id },
+            { $set: { Status: 'Reserved' } }
+        );
 
-        // Get user and book details for email
-        const userResult = await pool.request()
-            .input('user_id', userId)
-            .query('SELECT User_Name, Email FROM users WHERE User_id = @user_id');
+        const user = await User.findOne(
+            { User_id: userId },
+            { User_Name: 1, Email: 1, _id: 0 }
+        ).lean();
 
-        const bookResult = await pool.request()
-            .input('book_id', book_id)
-            .query('SELECT Book_Title FROM books WHERE Book_ID = @book_id');
+        const book = await Book.findOne(
+            { Book_ID: book_id },
+            { Book_Title: 1, _id: 0 }
+        ).lean();
 
-        if (userResult.recordset.length > 0 && bookResult.recordset.length > 0) {
-            const user = userResult.recordset[0];
-            const book = bookResult.recordset[0];
+        if (user && book) {
 
             // Send confirmation email
             const htmlBody = `<!doctype html>
@@ -129,13 +130,11 @@ exports.getreservations = async (req, res) => {
             return res.status(401).json({ error: 'User ID is required' });
         }
 
-        const pool = await poolPromise;
+        await ensureConnected();
 
-        const result = await pool.request()
-            .input('user_id', userId)
-            .query('SELECT * FROM reserved WHERE User_ID = @user_id');
+        const reservations = await Reserved.find({ User_ID: userId }, { _id: 0 }).lean();
 
-        res.json(result.recordset);
+        res.json(reservations);
     } catch (err) {
         console.error('Error fetching reservations:', err);
         res.status(500).json({ error: 'Internal Server Error' });

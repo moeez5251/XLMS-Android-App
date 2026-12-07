@@ -1,9 +1,13 @@
 const bcrypt = require('bcrypt');
-const { poolPromise } = require('../models/db');
+const { ensureConnected } = require('../models/db');
+const { User } = require('../models/schemas');
 const jwt = require('jsonwebtoken');
-const { v4: uuidv4 } = require('uuid');
 
- function generateToken(user) {
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function generateToken(user) {
   return jwt.sign(
     { id: user.User_id, email: user.Email },
     process.env.JWT,
@@ -11,7 +15,7 @@ const { v4: uuidv4 } = require('uuid');
   );
 }
 
- function generateRefreshToken(user) {
+function generateRefreshToken(user) {
   return jwt.sign(
     { id: user.User_id, email: user.Email, type: 'refresh' },
     process.env.JWT_REFRESH || process.env.JWT + '_refresh',
@@ -24,41 +28,40 @@ exports.login = async (req, res) => {
   const password = req.body.password?.trim();
 
   try {
-    const pool = await poolPromise;
-    const result = await pool.request()
-      .input('email', email)
-      .query('SELECT User_id, password, Role, Status FROM Users WHERE LOWER(Email) = LOWER(@email)');
+    await ensureConnected();
+    const user = await User.findOne({
+      Email: { $regex: new RegExp(`^${escapeRegex(email || '')}$`, 'i') },
+    }).lean();
 
-    if (!result.recordset.length) {
+    if (!user) {
       return res.status(401).json({ message: 'Invalid email or password' });
     }
 
-    const user = result.recordset[0];
-
-    const isMatch = await bcrypt.compare(password, user.password);
+    const storedPassword = user.Password || user.password;
+    const isMatch = await bcrypt.compare(password, storedPassword);
     if (!isMatch) {
       return res.status(401).json({ message: 'Invalid email or password' });
     }
 
-    if (user.Status === "Deactivated") {
+    if (user.Status === 'Deactivated') {
       return res.status(401).json({ message: 'Your account is Deactivated' });
     }
 
     const token = generateToken(user);
     const refreshToken = generateRefreshToken(user);
 
-    res.cookie("token", token, {
+    res.cookie('token', token, {
       httpOnly: true,
-      sameSite: "None",
+      sameSite: 'None',
       secure: true,
-      maxAge: 3600000 // 1 hour
+      maxAge: 3600000,
     });
 
-    res.cookie("refreshToken", refreshToken, {
+    res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
-      sameSite: "None",
+      sameSite: 'None',
       secure: true,
-      maxAge: 604800000 // 7 days
+      maxAge: 604800000,
     });
 
     res.json({
@@ -66,9 +69,8 @@ exports.login = async (req, res) => {
       token,
       refreshToken,
       userid: user.User_id,
-      role: user.Role
+      role: user.Role,
     });
-
   } catch (error) {
     console.error('Login error:', error.message, error.stack);
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -77,20 +79,19 @@ exports.login = async (req, res) => {
 
 exports.logout = async (req, res) => {
   try {
-    res.clearCookie("token", {
+    res.clearCookie('token', {
       httpOnly: true,
-      sameSite: "None",
+      sameSite: 'None',
       secure: true,
-      path: "/",
+      path: '/',
     });
 
-    res.clearCookie("refreshToken", {
+    res.clearCookie('refreshToken', {
       httpOnly: true,
-      sameSite: "None",
+      sameSite: 'None',
       secure: true,
-      path: "/",
+      path: '/',
     });
-
 
     res.status(200).json({ message: 'Logout successful' });
   } catch (error) {
